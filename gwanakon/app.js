@@ -77,6 +77,64 @@ let targetYear = todayYear;
 let targetMonth = todayMonth;
 let selectedDay = todayDay;
 
+// 현재 월 포함 3개월 후보(연도 경계 자동 처리) 생성
+function getCandidateMonths() {
+  const candidates = [];
+  for (let offset = 0; offset < 3; offset++) {
+    const d = new Date(todayYear, todayMonth - 1 + offset, 1);
+    const year = d.getFullYear();
+    const month = d.getMonth() + 1;
+    const key = `${year}-${String(month).padStart(2, '0')}`;
+    candidates.push({ year, month, key });
+  }
+  return candidates;
+}
+
+let availableMonths = getCandidateMonths().slice(0, 1);
+let availableMonthsPromise = null;
+
+async function resolveAvailableMonths(forceRefresh = false) {
+  if (forceRefresh) availableMonthsPromise = null;
+  if (availableMonthsPromise) return availableMonthsPromise;
+
+  availableMonthsPromise = (async () => {
+    const candidates = getCandidateMonths();
+    const checks = await Promise.all(
+      candidates.map(async (m, idx) => {
+        if (idx === 0) return { ...m, exists: true };
+
+        try {
+          const primarySnap = await get(ref(db, `gwanak-on/${m.key}`));
+          if (primarySnap.exists() && primarySnap.val()) {
+            return { ...m, exists: true };
+          }
+          const defaultSnap = await get(ref(db, `gwanak-on/defaultData/${m.key}`));
+          if (defaultSnap.exists() && defaultSnap.val()) {
+            return { ...m, exists: true };
+          }
+        } catch (err) {
+          console.error(`월 존재 확인 실패 (${m.key}):`, err);
+        }
+        return { ...m, exists: false };
+      })
+    );
+
+    const existing = checks.filter(c => c.exists);
+    availableMonths = existing.length > 0 ? existing : [candidates[0]];
+    return availableMonths;
+  })();
+
+  try {
+    return await availableMonthsPromise;
+  } finally {
+    availableMonthsPromise = null;
+  }
+}
+
+function getMonthIndex(year, month) {
+  return availableMonths.findIndex(m => m.year === year && m.month === month);
+}
+
 const track = document.getElementById('track');
 const viewport = document.getElementById('viewport');
 const navItems = document.querySelectorAll('.nav-item');
@@ -164,7 +222,7 @@ async function syncNotification() {
 }
 
 let currentIndex = 1;
-const totalPages = 4; // 🟢 총 4개 페이지로 수정 (0: 달력, 1: 당직안내, 2: 설정, 3: 기타)
+const totalPages = 4; // 총 4개 페이지 (0: 달력, 1: 당직안내, 2: 설정, 3: 기타)
 
 function goToPage(index) {
   if (index < 0 || index >= totalPages) return;
@@ -175,7 +233,6 @@ function goToPage(index) {
   navItems.forEach((item, idx) => item.classList.toggle('active', idx === currentIndex));
 }
 
-// global 접근이 필요한 경우를 위한 전역 등록
 window.goToPage = goToPage;
 
 window.addEventListener('resize', () => {
@@ -409,6 +466,26 @@ function processRawData(rawData) {
   return { list, rawHeader };
 }
 
+function renderCalendarTitle() {
+  const titleElem = document.getElementById('calendar-title');
+  if (!titleElem) return;
+
+  const curIdx = getMonthIndex(targetYear, targetMonth);
+  const hasPrev = curIdx > 0;
+  const hasNext = curIdx !== -1 && curIdx < availableMonths.length - 1;
+
+  titleElem.innerHTML = `
+    <div style="display: flex; align-items: center; justify-content: center; gap: 16px; user-select: none;">
+      <button id="btn-calendar-prev" style="background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-main, #333); padding: 4px 12px; border-radius: 8px; visibility: ${hasPrev ? 'visible' : 'hidden'};">‹</button>
+      <span style="font-weight: 600; font-size: 18px;">${targetYear}년 ${targetMonth}월</span>
+      <button id="btn-calendar-next" style="background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-main, #333); padding: 4px 12px; border-radius: 8px; visibility: ${hasNext ? 'visible' : 'hidden'};">›</button>
+    </div>
+  `;
+
+  document.getElementById('btn-calendar-prev')?.addEventListener('click', () => changeMonth(-1));
+  document.getElementById('btn-calendar-next')?.addEventListener('click', () => changeMonth(1));
+}
+
 function applyDataToUI(list, rawHeader) {
   dutyData = list;
 
@@ -421,42 +498,27 @@ function applyDataToUI(list, rawHeader) {
   const headerElem = document.getElementById('app-header');
   if (headerElem) headerElem.innerText = rawHeader || `당직상황근무지정 ${targetMonth}월`;
 
-  // 캘린더 타이틀 헤더 UI 업데이트 (좌우 화살표 버튼 적용)
-  const titleElem = document.getElementById('calendar-title');
-  if (titleElem) {
-    const isMinMonth = (targetYear === todayYear && targetMonth <= todayMonth);
-    const isMaxMonth = (targetYear === todayYear && targetMonth >= 12);
-
-    titleElem.innerHTML = `
-      <div style="display: flex; align-items: center; justify-content: center; gap: 16px; user-select: none;">
-        <button id="btn-calendar-prev" style="background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-main, #333); padding: 4px 12px; border-radius: 8px; visibility: ${isMinMonth ? 'hidden' : 'visible'};">‹</button>
-        <span style="font-weight: 600; font-size: 18px;">${targetYear}년 ${targetMonth}월</span>
-        <button id="btn-calendar-next" style="background:none; border:none; font-size:20px; cursor:pointer; color:var(--text-main, #333); padding: 4px 12px; border-radius: 8px; visibility: ${isMaxMonth ? 'hidden' : 'visible'};">›</button>
-      </div>
-    `;
-
-    document.getElementById('btn-calendar-prev')?.addEventListener('click', () => changeMonth(-1));
-    document.getElementById('btn-calendar-next')?.addEventListener('click', () => changeMonth(1));
-  }
-
+  renderCalendarTitle();
   renderCalendar();
   renderDutyInfo();
 }
 
-// 좌우 버튼을 통한 월 변경 처리
+// 좌우 버튼을 통한 월 변경 처리 (연도 제한 없음, 존재하는 3개월 범위 내 이동)
 window.changeMonth = function(delta) {
-  let nextMonth = targetMonth + delta;
-  let nextYear = targetYear;
+  const curIdx = getMonthIndex(targetYear, targetMonth);
+  if (curIdx === -1) return;
 
-  // 올해 남은 달(이번 달 ~ 12월) 범위 제한
-  if (nextYear === todayYear && nextMonth < todayMonth) return;
-  if (nextYear === todayYear && nextMonth > 12) return;
+  const nextIdx = curIdx + delta;
+  if (nextIdx < 0 || nextIdx >= availableMonths.length) return;
 
-  loadMonthData(nextYear, nextMonth);
+  const next = availableMonths[nextIdx];
+  loadMonthData(next.year, next.month);
 };
 
 // 월별 데이터 로드 (Firebase RTDB + 대체 경로 백업)
-function loadMonthData(year, month) {
+async function loadMonthData(year, month) {
+  await resolveAvailableMonths();
+
   targetYear = year;
   targetMonth = month;
 
@@ -514,6 +576,8 @@ function loadMonthData(year, month) {
       applyDataToUI([], "");
       const headerElem = document.getElementById('app-header');
       if (headerElem) headerElem.innerText = `${targetYear}년 ${targetMonth}월 (업데이트 예정)`;
+      await resolveAvailableMonths(true);
+      renderCalendarTitle();
       return;
     }
 
@@ -526,6 +590,8 @@ function loadMonthData(year, month) {
 
     const { list, rawHeader } = processRawData(val);
     applyDataToUI(list, rawHeader);
+    await resolveAvailableMonths(true);
+    renderCalendarTitle();
   });
 }
 
@@ -576,7 +642,7 @@ function parseSituationOrder(val) {
   const list = [];
   for (const item of rawList) {
     const name = String(item?.name ?? '').trim();
-    if (!name) return null;                        // 이름 없는 항목이 있으면 전체 무효
+    if (!name) return null;
     list.push({ name, date: String(item?.date ?? '').trim() || '-' });
   }
 
@@ -597,7 +663,6 @@ function renderSituationOrder(cfg) {
 
   listEl.replaceChildren();
 
-  // 정상 값이 없으면 "데이터 없음"만 표시
   if (!cfg) {
     nextBox.style.display = 'none';
     listBox.style.display = 'none';
@@ -671,7 +736,6 @@ function renderCalendar() {
     gridHTML += `<div class="day-cell other-month"><span class="day-num">${emptyDayNum}</span></div>`;
   }
 
-  // 테두리 색 순환 사용 여부 (루프 밖에서 한 번만 판단)
   const useRotation = !!rotationColors && isBorderOn();
 
   for (let day = 1; day <= totalDays; day++) {
@@ -700,7 +764,6 @@ function renderCalendar() {
       });
     });
 
-    // 날짜별 순환 테두리 색 (1970-01-01 기준 경과 일수 % 3 → 월이 바뀌어도 순환 유지)
     let rotClass = "";
     let rotStyle = "";
     if (useRotation) {
@@ -911,7 +974,7 @@ async function saveUsername() {
     if (isNotificationEnabled && notifSupported && Notification.permission === 'granted' && messaging) {
       const swReg = await navigator.serviceWorker.ready;
       const currentToken = await getToken(messaging, {
-        vapidKey: 'BBO1aJYgUU6PyJe6ieQButDDavlvq0Yp1w7adMFaOQl13kKLKVNWNKyUJ1MqcWKGPdSmZyJfT806HTWxFvzSe6A',
+        vapidKey: VAPID_KEY,
         serviceWorkerRegistration: swReg
       });
 
